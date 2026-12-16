@@ -1,0 +1,157 @@
+import json, os, tempfile
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("PORT", "8001"))
+DATA_FILE = os.environ.get("DATA_FILE", os.path.join(os.path.dirname(__file__), "signups.json"))
+VALID_STAGES = ["signup_baseline_requested", "qualified_fit", "active_pilot", "paid_conversion"]
+INCENTIVES = {
+    "baseline-scorecard": {"id": "baseline-scorecard", "name": 'Free "Workflow & Cost Baseline" Scorecard', "hook": "Instant diagnostic benchmark on time, exception, and delivery cost leakage.", "gate": "Bounded workflow baseline data captured; no CapEx or consulting commitment."},
+    "founding-alpha-slots": {"id": "founding-alpha-slots", "name": 'Capped "Founding Pilot / Alpha" Slots', "hook": "Bounded evaluation window on a defined workflow with clear readiness and exit gates.", "gate": "Explicit workflow scope, baseline KPIs, and time-boxed exit criteria required."},
+    "starter-credits": {"id": "starter-credits", "name": "Starter Workflow / Mission Credits & Volume Rebates", "hook": "Introductory credits or step-down rates tied to real workflow/handoff milestones.", "gate": "Unlocked on completed baseline + verified production/staging handoff events."},
+    "partner-launch-kit": {"id": "partner-launch-kit", "name": 'Partner-Backed "First-Site / First-Corridor" Kit', "hook": "Pre-built connector templates and readiness checklists for supported OEM/fleet/site stacks.", "gate": "Supported partner stack + defined first site/corridor boundary."},
+    "rate-lock": {"id": "rate-lock", "name": "Design-Partner / Early-Adopter Rate Lock", "hook": "Preferred base/usage terms or priority onboarding for early milestone commitments.", "gate": "Tied to committed workflow volume milestones and mutual readiness checkpoints."},
+}
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+def load_signups(path=DATA_FILE):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    if not os.path.exists(path):
+        seed = [{"id": "SGN-1", "company": "North Corridor Hub", "workflow_type": "small_urgent_parcel_handoff", "weekly_workflows": 2800, "exception_rate_pct": 11.0, "cost_per_issue_usd": 6.0, "weekly_issues_est": 308.0, "annual_leak_usd": 96096.0, "incentive_id": "starter-credits", "incentive": INCENTIVES["starter-credits"], "funnel_stage": "qualified_fit", "created_at": utc_now()}]
+        save_signups(seed, path)
+        return seed
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+def save_signups(records, path=DATA_FILE):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".signups-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(records, f, indent=2)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+def evaluate_prospect(payload):
+    company = str(payload.get("company", "")).strip()
+    if not company:
+        raise ValueError("company is required")
+    workflow_type = str(payload.get("workflow_type", "bounded_handoff")).strip() or "bounded_handoff"
+    weekly = int(payload.get("weekly_workflows", 2500))
+    rate = float(payload.get("exception_rate_pct", 12.0))
+    cost = float(payload.get("cost_per_issue_usd", 6.5))
+    if not (0 <= weekly <= 10_000_000 and 0.0 <= rate <= 100.0 and 0.0 <= cost <= 100_000.0):
+        raise ValueError("numeric inputs out of allowed range")
+    has_partner = bool(payload.get("has_partner", False))
+    ready_pilot = bool(payload.get("ready_pilot", False))
+    commit_milestone = bool(payload.get("commit_milestone", False))
+    weekly_issues = round(weekly * (rate / 100.0), 2)
+    annual_leak = round(weekly_issues * cost * 52.0, 2)
+    requested_inc = payload.get("incentive_id")
+    if requested_inc and requested_inc not in INCENTIVES:
+        raise ValueError(f"unknown incentive_id: {requested_inc}")
+    if requested_inc:
+        inc_id = requested_inc
+    elif not ready_pilot:
+        inc_id = "baseline-scorecard"
+    elif commit_milestone and weekly >= 3000:
+        inc_id = "rate-lock"
+    elif has_partner:
+        inc_id = "partner-launch-kit"
+    elif weekly >= 2000:
+        inc_id = "starter-credits"
+    else:
+        inc_id = "founding-alpha-slots"
+    stage = str(payload.get("funnel_stage", "qualified_fit" if ready_pilot else "signup_baseline_requested")).strip()
+    if stage not in VALID_STAGES:
+        raise ValueError(f"invalid funnel_stage: {stage}")
+    return {"company": company, "workflow_type": workflow_type, "weekly_workflows": weekly, "exception_rate_pct": rate, "cost_per_issue_usd": cost, "weekly_issues_est": weekly_issues, "annual_leak_usd": annual_leak, "incentive_id": inc_id, "incentive": INCENTIVES[inc_id], "funnel_stage": stage, "created_at": utc_now()}
+
+def compute_summary(records):
+    by_stage = {s: 0 for s in VALID_STAGES}
+    for r in records:
+        if r.get("funnel_stage") in by_stage:
+            by_stage[r["funnel_stage"]] += 1
+    return {"total_signups": len(records), "qualified_fit": by_stage["qualified_fit"], "active_pilot": by_stage["active_pilot"], "paid_conversion": by_stage["paid_conversion"], "by_stage": by_stage, "weekly_workflows_pipeline": sum(int(r.get("weekly_workflows", 0)) for r in records), "annual_leakage_pipeline_usd": round(sum(float(r.get("annual_leak_usd", 0.0)) for r in records), 2)}
+
+HTML_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>G.A.B.R.I.E.L. OS - Signup & Baseline</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font-family:ui-sans-serif,system-ui,sans-serif;padding:28px}.wrap{max-width:1040px;margin:0 auto}.mono{font-family:ui-monospace,monospace}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:20px 0}.kpi{border:1.5px solid #000;padding:14px}.val{font-size:24px;font-weight:700;margin-top:4px}.layout{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px;margin-bottom:24px}form,.preview{border:1.5px solid #000;padding:18px;background:#fff}form{background:#f7f7f7}.field{margin-bottom:12px}label{display:block;font-size:12.5px;font-weight:600;margin-bottom:4px}input,select{width:100%;padding:8px 10px;border:1.5px solid #000;background:#fff;color:#000;font-family:ui-monospace,monospace;font-size:13px}button{background:#000;color:#fff;border:1.5px solid #000;padding:10px 16px;font-weight:600;cursor:pointer}table{width:100%;border-collapse:collapse;border:1.5px solid #000}th,td{padding:10px;border-bottom:1px solid #ccc;text-align:left;font-size:12.5px}th{background:#000;color:#fff;font-family:ui-monospace,monospace;font-size:11px}</style></head><body><div class="wrap"><div class="mono" style="font-size:11.5px">G.A.B.R.I.E.L. OS - SIGNUP & BASELINE ENGINE</div><h1 style="margin:6px 0">Customer Signup Incentive & Baseline Scorecard</h1><div class="kpis" id="kpis"></div><div class="layout"><form id="signup-form"><div class="field"><label>Company / Hub</label><input name="company" required placeholder="Metro Hub"></div><div class="field"><label>Weekly Workflows</label><input name="weekly_workflows" type="number" min="0" value="2500" required></div><div class="field"><label>Exception Rate (%)</label><input name="exception_rate_pct" type="number" min="0" max="100" step="0.5" value="12" required></div><div class="field"><label>Cost per Issue ($)</label><input name="cost_per_issue_usd" type="number" min="0" step="0.5" value="6.5" required></div><div class="field"><label><input type="checkbox" name="has_partner" style="width:auto"> Supported partner connector</label><label><input type="checkbox" name="ready_pilot" checked style="width:auto"> Ready for bounded pilot/baseline</label><label><input type="checkbox" name="commit_milestone" style="width:auto"> Milestone volume commitment</label></div><button type="submit">Score & Save</button></form><div class="preview"><div class="mono" style="font-size:11px">ESTIMATED ANNUAL LEAKAGE</div><div id="est-leak" class="mono" style="font-size:28px;font-weight:700;margin:8px 0">$0 / yr</div><div id="est-inc" style="font-weight:600"></div><p id="est-hook" style="color:#333;font-size:13px"></p></div></div><table><thead><tr><th>ID</th><th>Company</th><th>Weekly WF</th><th>Annual Leak</th><th>Incentive</th><th>Stage</th></tr></thead><tbody id="rows"></tbody></table></div><script>
+const STAGES = ["signup_baseline_requested","qualified_fit","active_pilot","paid_conversion"];
+function formObj(){const f=document.getElementById('signup-form');return{company:f.company.value,weekly_workflows:Number(f.weekly_workflows.value||0),exception_rate_pct:Number(f.exception_rate_pct.value||0),cost_per_issue_usd:Number(f.cost_per_issue_usd.value||0),has_partner:f.has_partner.checked,ready_pilot:f.ready_pilot.checked,commit_milestone:f.commit_milestone.checked};}
+function preview(){const p=formObj();const leak=Math.round((p.weekly_workflows*(p.exception_rate_pct/100))*p.cost_per_issue_usd*52);let inc='Free "Workflow & Cost Baseline" Scorecard',hook='Instant diagnostic benchmark on time, exception, and delivery cost leakage.';if(p.ready_pilot&&p.commit_milestone&&p.weekly_workflows>=3000){inc='Design-Partner / Early-Adopter Rate Lock';hook='Preferred base/usage terms or priority onboarding for early milestone commitments.';}else if(p.ready_pilot&&p.has_partner){inc='Partner-Backed "First-Site / First-Corridor" Kit';hook='Pre-built connector templates and readiness checklists for supported stacks.';}else if(p.ready_pilot&&p.weekly_workflows>=2000){inc='Starter Workflow / Mission Credits & Volume Rebates';hook='Introductory credits or step-down rates tied to real workflow/handoff milestones.';}else if(p.ready_pilot){inc='Capped "Founding Pilot / Alpha" Slots';hook='Bounded evaluation window on a defined workflow with clear readiness and exit gates.';}document.getElementById('est-leak').textContent='$'+leak.toLocaleString()+' / yr';document.getElementById('est-inc').textContent=inc;document.getElementById('est-hook').textContent=hook;}
+async function setStage(id,funnel_stage){await fetch('/api/signups/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({funnel_stage})});refresh();}
+async function refresh(){const r=await fetch('/api/signups');const d=await r.json();const s=d.summary||{};document.getElementById('kpis').innerHTML=`<div class="kpi"><div class="mono" style="font-size:11px">SIGNUPS</div><div class="val mono">${s.total_signups||0}</div></div><div class="kpi"><div class="mono" style="font-size:11px">QUALIFIED FIT</div><div class="val mono">${s.qualified_fit||0}</div></div><div class="kpi"><div class="mono" style="font-size:11px">ACTIVE PILOT</div><div class="val mono">${s.active_pilot||0}</div></div><div class="kpi"><div class="mono" style="font-size:11px">PAID CONVERSION</div><div class="val mono">${s.paid_conversion||0}</div></div>`;document.getElementById('rows').innerHTML=(d.signups||[]).map(x=>`<tr><td class="mono">${x.id}</td><td>${x.company}</td><td class="mono">${Number(x.weekly_workflows).toLocaleString()}</td><td class="mono">$${Number(x.annual_leak_usd).toLocaleString()}</td><td class="mono">${x.incentive_id}</td><td><select onchange="setStage('${x.id}',this.value)">${STAGES.map(st=>`<option value="${st}" ${st===x.funnel_stage?'selected':''}>${st}</option>`).join('')}</select></td></tr>`).join('');}
+document.getElementById('signup-form').addEventListener('input',preview);document.getElementById('signup-form').addEventListener('change',preview);
+document.getElementById('signup-form').addEventListener('submit',async e=>{e.preventDefault();await fetch('/api/signups',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(formObj())});e.target.reset();preview();refresh();});
+preview();refresh();
+</script></body></html>"""
+
+class Handler(BaseHTTPRequestHandler):
+    def _json(self, code, obj):
+        raw = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def do_GET(self):
+        if self.path == "/api/health":
+            return self._json(200, {"status": "ok"})
+        if self.path == "/api/signups":
+            recs = load_signups()
+            return self._json(200, {"signups": recs, "summary": compute_summary(recs)})
+        if self.path in ("/", "/index.html"):
+            raw = HTML_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        self._json(404, {"error": "not_found"})
+    def do_POST(self):
+        if self.path != "/api/signups":
+            return self._json(404, {"error": "not_found"})
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            scored = evaluate_prospect(json.loads(self.rfile.read(length).decode("utf-8") or "{}"))
+        except Exception as exc:
+            return self._json(400, {"error": str(exc)})
+        recs = load_signups()
+        entry = {"id": f"SGN-{len(recs)+1}", **scored}
+        recs.insert(0, entry)
+        save_signups(recs)
+        self._json(201, {"signup": entry, "signups": recs, "summary": compute_summary(recs)})
+    def do_PATCH(self):
+        if not self.path.startswith("/api/signups/"):
+            return self._json(404, {"error": "not_found"})
+        target = self.path.split("/api/signups/", 1)[1].strip()
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            stage = json.loads(self.rfile.read(length).decode("utf-8") or "{}").get("funnel_stage")
+            if stage not in VALID_STAGES:
+                raise ValueError("invalid funnel_stage")
+        except Exception as exc:
+            return self._json(400, {"error": str(exc)})
+        recs = load_signups()
+        for r in recs:
+            if r.get("id") == target:
+                r["funnel_stage"] = stage
+                save_signups(recs)
+                return self._json(200, {"signup": r, "summary": compute_summary(recs)})
+        self._json(404, {"error": "not_found"})
+    def log_message(self, *args):
+        return
+
+def create_server(port=0):
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+if __name__ == "__main__":
+    load_signups()
+    print(f"Signup Incentive App on http://localhost:{PORT}")
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

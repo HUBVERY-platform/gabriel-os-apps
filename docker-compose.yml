@@ -1,0 +1,36 @@
+services:
+  signup-incentive-app:
+    build: .
+    command: python3 signup-incentive-app/app.py
+    ports:
+      - "8001:8001"
+    environment:
+      - PORT=8001
+      - DATA_FILE=/data/signups.json
+    volumes:
+      - gabriel_data:/data
+    restart: unless-stopped
+
+  handoff-control-tower:
+    build: .
+    command: node handoff-control-tower/server.js
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - DATA_FILE=/data/events.json
+    volumes:
+      - gabriel_data:/data
+    restart: unless-stopped
+
+  eligibility-screener-api:
+    build: .
+    command: python3 eligibility-screener-api/server.py
+    ports:
+      - "8002:8002"
+    environment:
+      - PORT=8002
+    restart: unless-stopped
+
+volumes:
+  gabriel_data:
