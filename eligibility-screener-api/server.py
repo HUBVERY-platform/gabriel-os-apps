@@ -32,6 +32,29 @@ def evaluate_csv_text(csv_text, max_payload_kg=5.0, max_volume_liters=18.0):
         decisions.append(evaluate_order(Order(g["order_id"], g["items"], g["urgent_small_basket"]), max_payload_kg, max_volume_liters).to_dict())
     return decisions
 
+SCREENER_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>G.A.B.R.I.E.L. OS - Eligibility Screener</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font-family:ui-sans-serif,system-ui,sans-serif;padding:28px}.wrap{max-width:1040px;margin:0 auto}.mono{font-family:ui-monospace,monospace}.box{border:1.5px solid #000;background:#f7f7f7;padding:18px;margin:18px 0}label{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}textarea,input[type=file]{width:100%;border:1.5px solid #000;background:#fff;color:#000;padding:10px;font-family:ui-monospace,monospace;font-size:12.5px}textarea{min-height:140px}button{background:#000;color:#fff;border:1.5px solid #000;padding:10px 16px;font-weight:600;cursor:pointer;margin-top:10px}table{width:100%;border-collapse:collapse;border:1.5px solid #000;margin-top:16px}th,td{padding:10px;border-bottom:1px solid #ccc;text-align:left;font-size:12.5px}th{background:#000;color:#fff;font-family:ui-monospace,monospace;font-size:11px}</style></head><body><div class="wrap"><div class="mono" style="font-size:11.5px">G.A.B.R.I.E.L. OS - ELIGIBILITY SCREENER</div><h1 style="margin:6px 0">Order Lane & CSV Batch Screener</h1><div class="box"><label for="csv-file">Upload CSV File (optional)</label><input id="csv-file" type="file" accept=".csv,text/csv"><label for="csv-input" style="margin-top:12px">Order Lines CSV</label><textarea id="csv-input">order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated
+ORD-301,true,AMB-1,ambient,1.6,3.4,true
+ORD-302,false,CLD-2,refrigerated,2.1,4.8,false
+ORD-303,true,HVY-9,ambient,6.2,5.0,true</textarea><button type="button" id="run-eval">Evaluate CSV Batch</button></div><table><thead><tr><th>Order ID</th><th>Route Lane</th><th>Autonomous</th><th>Weight (kg)</th><th>Volume (L)</th><th>Reasons</th></tr></thead><tbody id="results"></tbody></table></div><script>
+const fileInput = document.getElementById('csv-file');
+const textInput = document.getElementById('csv-input');
+fileInput.addEventListener('change', async () => {
+  const f = fileInput.files && fileInput.files[0];
+  if (f) textInput.value = await f.text();
+});
+async function runEval() {
+  const res = await fetch('/api/evaluate/csv', {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/csv' },
+    body: textInput.value
+  });
+  const data = await res.json();
+  document.getElementById('results').innerHTML = (data.decisions || []).map(d => `<tr><td class="mono">${d.order_id}</td><td class="mono">${d.route_lane}</td><td class="mono">${d.eligible_for_autonomous}</td><td class="mono">${d.total_weight_kg}</td><td class="mono">${d.total_volume_liters}</td><td class="mono">${(d.reasons || []).join(', ')}</td></tr>`).join('');
+}
+document.getElementById('run-eval').addEventListener('click', runEval);
+runEval();
+</script></body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     def _json(self, code, obj):
         raw = json.dumps(obj).encode("utf-8")
@@ -44,9 +67,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/health":
             return self._json(200, {"status": "ok"})
         if self.path in ("/", "/index.html"):
-            sample = evaluate_order(Order("SAMPLE-01", [OrderItem("SNK-01", "ambient", 1.2, 3.0, True)], True)).to_dict()
-            page = f"<!doctype html><html><head><meta charset='utf-8'><title>Eligibility Screener API</title><style>body{{background:#fff;color:#000;font-family:ui-sans-serif,sans-serif;padding:28px}}pre{{border:1.5px solid #000;background:#f7f7f7;padding:16px}}</style></head><body><h1>Eligibility Screener API</h1><p>POST /api/evaluate, /api/evaluate/batch, or /api/evaluate/csv</p><pre>{json.dumps(sample, indent=2)}</pre></body></html>"
-            raw = page.encode("utf-8")
+            raw = SCREENER_HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))

@@ -23,6 +23,17 @@ function saveEvents(list, file) {
   fs.renameSync(tmp, resolved);
 }
 
+function verifyHmacSignature(rawBody, signatureHeader, secret) {
+  if (!secret) return true;
+  if (!signatureHeader || typeof signatureHeader !== 'string') return false;
+  const cleaned = signatureHeader.trim().replace(/^sha256=/i, '');
+  if (!/^[0-9a-fA-F]{64}$/.test(cleaned)) return false;
+  const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+  const a = Buffer.from(cleaned.toLowerCase(), 'hex');
+  const b = Buffer.from(expected, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 function normalizeWebhookPayload(p) {
   const workflowId = String(p.workflow_id || p.workflowId || '').trim();
   if (!workflowId) throw new Error('workflow_id or workflowId is required');
@@ -70,14 +81,28 @@ function computeMetrics(list, slaLimit = SLA_MAX_LATENCY_SEC) {
   };
 }
 
-function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC } = {}) {
+function csvCell(val) {
+  const s = val == null ? '' : String(val);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function renderEventsCsv(list) {
+  const cols = ['id', 'workflowId', 'stage', 'exceptionType', 'latencySec', 'source', 'ts'];
+  const lines = [cols.join(',')];
+  for (const ev of list) {
+    lines.push(cols.map(c => csvCell(ev[c])).join(','));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC, webhookSecret = process.env.WEBHOOK_HMAC_SECRET || '' } = {}) {
   const file = dataFile || process.env.DATA_FILE || path.join(__dirname, 'events.json');
   const html = htmlFile || path.join(__dirname, 'index.html');
   return http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/api/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ status: 'ok', slaMaxLatencySec: slaLimit }));
+      return res.end(JSON.stringify({ status: 'ok', slaMaxLatencySec: slaLimit, hmacEnabled: Boolean(webhookSecret) }));
     }
     if (req.method === 'GET' && url.pathname === '/api/events') {
       const all = loadEvents(file);
@@ -85,6 +110,17 @@ function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC } = {
       const events = st && ALLOWED_STAGES.has(st) ? all.filter(e => e.stage === st) : all;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ events, metrics: computeMetrics(all, slaLimit) }));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/events.csv') {
+      const all = loadEvents(file);
+      const st = url.searchParams.get('stage');
+      const events = st && ALLOWED_STAGES.has(st) ? all.filter(e => e.stage === st) : all;
+      const csvBody = renderEventsCsv(events);
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="gabriel-handoff-events.csv"'
+      });
+      return res.end(csvBody);
     }
     if (req.method === 'POST' && url.pathname === '/api/events') {
       let body = '';
@@ -115,6 +151,11 @@ function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC } = {
       let body = '';
       req.on('data', c => { body += c; });
       req.on('end', () => {
+        const sig = req.headers['x-signature-256'] || req.headers['x-hub-signature-256'];
+        if (!verifyHmacSignature(body, sig, webhookSecret)) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ accepted: false, error: 'invalid_signature' }));
+        }
         try {
           const norm = normalizeWebhookPayload(JSON.parse(body || '{}'));
           const events = loadEvents(file);
@@ -145,4 +186,4 @@ if (require.main === module) {
   createServer().listen(port, () => console.log(`Control Tower on http://localhost:${port}`));
 }
 
-module.exports = { createServer, computeMetrics, normalizeWebhookPayload };
+module.exports = { createServer, computeMetrics, normalizeWebhookPayload, verifyHmacSignature, renderEventsCsv };
