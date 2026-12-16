@@ -4,9 +4,10 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ALLOWED_STAGES = new Set(['handoff_completed', 'exception', 'ground_fallback']);
+const SLA_MAX_LATENCY_SEC = Number(process.env.SLA_MAX_LATENCY_SEC || 180);
 const DEFAULTS = [
-  { id: 'EVT-1', workflowId: 'WF-001', stage: 'handoff_completed', exceptionType: null, latencySec: 142, ts: '2026-12-16T00:00:00.000Z' },
-  { id: 'EVT-2', workflowId: 'WF-002', stage: 'ground_fallback', exceptionType: 'payload_or_site_gate', latencySec: 210, ts: '2026-12-16T00:05:00.000Z' }
+  { id: 'EVT-1', workflowId: 'WF-001', stage: 'handoff_completed', exceptionType: null, latencySec: 142, source: 'manual', ts: '2026-12-16T00:00:00.000Z' },
+  { id: 'EVT-2', workflowId: 'WF-002', stage: 'ground_fallback', exceptionType: 'payload_or_site_gate', latencySec: 210, source: 'manual', ts: '2026-12-16T00:05:00.000Z' }
 ];
 
 function loadEvents(file) {
@@ -22,36 +23,68 @@ function saveEvents(list, file) {
   fs.renameSync(tmp, resolved);
 }
 
-function computeMetrics(list) {
+function normalizeWebhookPayload(p) {
+  const workflowId = String(p.workflow_id || p.workflowId || '').trim();
+  if (!workflowId) throw new Error('workflow_id or workflowId is required');
+  const rawStatus = String(p.status || p.stage || 'handoff_completed').trim();
+  const stageMap = {
+    completed: 'handoff_completed',
+    handoff_completed: 'handoff_completed',
+    exception: 'exception',
+    error: 'exception',
+    ground_fallback: 'ground_fallback',
+    fallback: 'ground_fallback'
+  };
+  const stage = stageMap[rawStatus];
+  if (!stage) throw new Error(`unsupported status/stage: ${rawStatus}`);
+  const latencySec = Number(p.latency_sec ?? p.latencySec ?? 120);
+  if (!Number.isFinite(latencySec) || latencySec <= 0 || latencySec > 86400) {
+    throw new Error('invalid latency_sec');
+  }
+  const exceptionType = p.reason || p.exception_type || p.exceptionType || null;
+  const source = String(p.partner || p.source || 'partner_webhook').trim() || 'partner_webhook';
+  return {
+    workflowId,
+    stage,
+    exceptionType: exceptionType ? String(exceptionType).trim() : null,
+    latencySec: Math.round(latencySec),
+    source
+  };
+}
+
+function computeMetrics(list, slaLimit = SLA_MAX_LATENCY_SEC) {
   const total = list.length;
   const completed = list.filter(e => e.stage === 'handoff_completed').length;
   const exceptions = list.filter(e => e.stage === 'exception' || e.stage === 'ground_fallback').length;
+  const slaBreaches = list.filter(e => e.stage !== 'handoff_completed' || Number(e.latencySec) > slaLimit).length;
   const lat = list.map(e => Number(e.latencySec)).filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
   return {
     totalEvents: total,
     completedHandoffs: completed,
     exceptionsAndFallbacks: exceptions,
+    slaBreaches,
+    slaMaxLatencySec: slaLimit,
     firstAttemptRatePct: total ? Number(((completed / total) * 100).toFixed(1)) : 0,
     avgLatencySec: lat.length ? Math.round(lat.reduce((a, b) => a + b, 0) / lat.length) : 0,
     p50LatencySec: lat.length ? lat[Math.floor((lat.length - 1) * 0.5)] : 0
   };
 }
 
-function createServer({ dataFile, htmlFile } = {}) {
+function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC } = {}) {
   const file = dataFile || process.env.DATA_FILE || path.join(__dirname, 'events.json');
   const html = htmlFile || path.join(__dirname, 'index.html');
   return http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/api/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ status: 'ok' }));
+      return res.end(JSON.stringify({ status: 'ok', slaMaxLatencySec: slaLimit }));
     }
     if (req.method === 'GET' && url.pathname === '/api/events') {
       const all = loadEvents(file);
       const st = url.searchParams.get('stage');
       const events = st && ALLOWED_STAGES.has(st) ? all.filter(e => e.stage === st) : all;
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ events, metrics: computeMetrics(all) }));
+      return res.end(JSON.stringify({ events, metrics: computeMetrics(all, slaLimit) }));
     }
     if (req.method === 'POST' && url.pathname === '/api/events') {
       let body = '';
@@ -66,14 +99,34 @@ function createServer({ dataFile, htmlFile } = {}) {
           if (!ALLOWED_STAGES.has(st)) throw new Error('invalid stage');
           if (!Number.isFinite(lat) || lat <= 0 || lat > 86400) throw new Error('invalid latencySec');
           const events = loadEvents(file);
-          const entry = { id: `EVT-${events.length + 1}`, workflowId: wf, stage: st, exceptionType: p.exceptionType ? String(p.exceptionType).trim() : null, latencySec: Math.round(lat), ts: new Date().toISOString() };
+          const entry = { id: `EVT-${events.length + 1}`, workflowId: wf, stage: st, exceptionType: p.exceptionType ? String(p.exceptionType).trim() : null, latencySec: Math.round(lat), source: p.source ? String(p.source).trim() : 'manual', ts: new Date().toISOString() };
           events.unshift(entry);
           saveEvents(events, file);
           res.writeHead(201, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ event: entry, events, metrics: computeMetrics(events) }));
+          res.end(JSON.stringify({ event: entry, events, metrics: computeMetrics(events, slaLimit) }));
         } catch (e) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: e.message }));
+        }
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/webhooks/handoff') {
+      let body = '';
+      req.on('data', c => { body += c; });
+      req.on('end', () => {
+        try {
+          const norm = normalizeWebhookPayload(JSON.parse(body || '{}'));
+          const events = loadEvents(file);
+          const entry = { id: `EVT-${events.length + 1}`, ...norm, ts: new Date().toISOString() };
+          events.unshift(entry);
+          saveEvents(events, file);
+          const slaAlert = entry.stage !== 'handoff_completed' || entry.latencySec > slaLimit;
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ accepted: true, slaAlert, event: entry, metrics: computeMetrics(events, slaLimit) }));
+        } catch (e) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ accepted: false, error: e.message }));
         }
       });
       return;
@@ -92,4 +145,4 @@ if (require.main === module) {
   createServer().listen(port, () => console.log(`Control Tower on http://localhost:${port}`));
 }
 
-module.exports = { createServer, computeMetrics };
+module.exports = { createServer, computeMetrics, normalizeWebhookPayload };
