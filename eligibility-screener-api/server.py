@@ -3,12 +3,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from screener import Order, OrderItem, evaluate_order
 
 PORT = int(os.environ.get("PORT", "8002"))
+RULE_VERSION = os.environ.get("RULE_VERSION", "rules-v1.0.0")
 
 def parse_order(d, default_id="ORD-UNKNOWN"):
     items = [OrderItem(str(i.get("sku", "")), str(i.get("category", "ambient")), float(i.get("weight_kg", 0.0)), float(i.get("volume_liters", 0.0)), bool(i.get("temp_validated", False))) for i in d.get("items", [])]
     return Order(str(d.get("order_id", default_id)), items, bool(d.get("urgent_small_basket", False)))
 
-def evaluate_csv_text(csv_text, max_payload_kg=5.0, max_volume_liters=18.0):
+def enrich_decision(decision_dict, org_id="hubvery", corridor_id="default-corridor", asset_class="hybrid_cell", rule_version=RULE_VERSION):
+    out = dict(decision_dict)
+    out["org_id"] = org_id or "hubvery"
+    out["corridor_id"] = corridor_id or "default-corridor"
+    out["asset_class"] = asset_class or "hybrid_cell"
+    out["rule_version"] = rule_version or RULE_VERSION
+    return out
+
+def evaluate_csv_text(csv_text, max_payload_kg=5.0, max_volume_liters=18.0, org_id="hubvery", corridor_id="default-corridor", asset_class="hybrid_cell", rule_version=RULE_VERSION):
     reader = csv.DictReader(io.StringIO(csv_text or ""))
     grouped = {}
     order_seq = []
@@ -16,7 +25,14 @@ def evaluate_csv_text(csv_text, max_payload_kg=5.0, max_volume_liters=18.0):
         oid = str(row.get("order_id") or f"ORD-CSV-{idx}").strip()
         if oid not in grouped:
             urgent_raw = str(row.get("urgent_small_basket", "false")).strip().lower() in ("1", "true", "yes")
-            grouped[oid] = {"order_id": oid, "urgent_small_basket": urgent_raw, "items": []}
+            grouped[oid] = {
+                "order_id": oid,
+                "urgent_small_basket": urgent_raw,
+                "org_id": str(row.get("org_id") or org_id).strip() or "hubvery",
+                "corridor_id": str(row.get("corridor_id") or corridor_id).strip() or "default-corridor",
+                "asset_class": str(row.get("asset_class") or asset_class).strip() or "hybrid_cell",
+                "items": [],
+            }
             order_seq.append(oid)
         temp_raw = str(row.get("temp_validated", "false")).strip().lower() in ("1", "true", "yes")
         grouped[oid]["items"].append(OrderItem(
@@ -29,13 +45,14 @@ def evaluate_csv_text(csv_text, max_payload_kg=5.0, max_volume_liters=18.0):
     decisions = []
     for oid in order_seq:
         g = grouped[oid]
-        decisions.append(evaluate_order(Order(g["order_id"], g["items"], g["urgent_small_basket"]), max_payload_kg, max_volume_liters).to_dict())
+        base = evaluate_order(Order(g["order_id"], g["items"], g["urgent_small_basket"]), max_payload_kg, max_volume_liters).to_dict()
+        decisions.append(enrich_decision(base, g["org_id"], g["corridor_id"], g["asset_class"], rule_version))
     return decisions
 
 SCREENER_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>G.A.B.R.I.E.L. OS - Eligibility Screener</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font-family:ui-sans-serif,system-ui,sans-serif;padding:28px}.wrap{max-width:1040px;margin:0 auto}.mono{font-family:ui-monospace,monospace}.box{border:1.5px solid #000;background:#f7f7f7;padding:18px;margin:18px 0}label{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}textarea,input[type=file]{width:100%;border:1.5px solid #000;background:#fff;color:#000;padding:10px;font-family:ui-monospace,monospace;font-size:12.5px}textarea{min-height:140px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}button{background:#000;color:#fff;border:1.5px solid #000;padding:10px 16px;font-weight:600;cursor:pointer}button.sec{background:#fff;color:#000}table{width:100%;border-collapse:collapse;border:1.5px solid #000;margin-top:16px}th,td{padding:10px;border-bottom:1px solid #ccc;text-align:left;font-size:12.5px}th{background:#000;color:#fff;font-family:ui-monospace,monospace;font-size:11px}</style></head><body><div class="wrap"><div class="mono" style="font-size:11.5px">G.A.B.R.I.E.L. OS - ELIGIBILITY SCREENER</div><h1 style="margin:6px 0">Order Lane & CSV Batch Screener</h1><div class="box"><label for="csv-file">Upload CSV File (optional)</label><input id="csv-file" type="file" accept=".csv,text/csv"><label for="csv-input" style="margin-top:12px">Order Lines CSV</label><textarea id="csv-input">order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated
 ORD-301,true,AMB-1,ambient,1.6,3.4,true
 ORD-302,false,CLD-2,refrigerated,2.1,4.8,false
-ORD-303,true,HVY-9,ambient,6.2,5.0,true</textarea><div class="actions"><button type="button" id="run-eval">Evaluate CSV Batch</button><button type="button" class="sec" id="download-csv">Download Results CSV</button></div></div><table><thead><tr><th>Order ID</th><th>Route Lane</th><th>Autonomous</th><th>Weight (kg)</th><th>Volume (L)</th><th>Reasons</th></tr></thead><tbody id="results"></tbody></table></div><script>
+ORD-303,true,HVY-9,ambient,6.2,5.0,true</textarea><div class="actions"><button type="button" id="run-eval">Evaluate CSV Batch</button><button type="button" class="sec" id="download-csv">Download Results CSV</button></div></div><table><thead><tr><th>Order ID</th><th>Route Lane</th><th>Corridor / Rule</th><th>Autonomous</th><th>Weight (kg)</th><th>Volume (L)</th><th>Reasons</th></tr></thead><tbody id="results"></tbody></table></div><script>
 const fileInput = document.getElementById('csv-file');
 const textInput = document.getElementById('csv-input');
 let latestDecisions = [];
@@ -48,11 +65,15 @@ function csvEscape(v) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 function downloadResultsCsv() {
-  const header = ['order_id','route_lane','eligible_for_autonomous','total_weight_kg','total_volume_liters','reasons'];
+  const header = ['order_id','org_id','corridor_id','asset_class','rule_version','route_lane','eligible_for_autonomous','total_weight_kg','total_volume_liters','reasons'];
   const lines = [header.join(',')];
   for (const d of latestDecisions) {
     lines.push([
       csvEscape(d.order_id),
+      csvEscape(d.org_id || 'hubvery'),
+      csvEscape(d.corridor_id || 'default-corridor'),
+      csvEscape(d.asset_class || 'hybrid_cell'),
+      csvEscape(d.rule_version || 'rules-v1.0.0'),
       csvEscape(d.route_lane),
       csvEscape(d.eligible_for_autonomous),
       csvEscape(d.total_weight_kg),
@@ -76,7 +97,7 @@ async function runEval() {
   });
   const data = await res.json();
   latestDecisions = data.decisions || [];
-  document.getElementById('results').innerHTML = latestDecisions.map(d => `<tr><td class="mono">${d.order_id}</td><td class="mono">${d.route_lane}</td><td class="mono">${d.eligible_for_autonomous}</td><td class="mono">${d.total_weight_kg}</td><td class="mono">${d.total_volume_liters}</td><td class="mono">${(d.reasons || []).join(', ')}</td></tr>`).join('');
+  document.getElementById('results').innerHTML = latestDecisions.map(d => `<tr><td class="mono">${d.order_id}</td><td class="mono">${d.route_lane}</td><td class="mono">${d.corridor_id || 'default-corridor'} · ${d.rule_version || 'rules-v1.0.0'}</td><td class="mono">${d.eligible_for_autonomous}</td><td class="mono">${d.total_weight_kg}</td><td class="mono">${d.total_volume_liters}</td><td class="mono">${(d.reasons || []).join(', ')}</td></tr>`).join('');
 }
 document.getElementById('run-eval').addEventListener('click', runEval);
 document.getElementById('download-csv').addEventListener('click', downloadResultsCsv);
@@ -93,7 +114,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
     def do_GET(self):
         if self.path == "/api/health":
-            return self._json(200, {"status": "ok"})
+            return self._json(200, {"status": "ok", "rule_version": RULE_VERSION})
         if self.path in ("/", "/index.html"):
             raw = SCREENER_HTML.encode("utf-8")
             self.send_response(200)
@@ -110,23 +131,31 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/evaluate/csv":
                 csv_text = raw_body
                 mw, mv = 5.0, 18.0
+                org_id, corridor_id, asset_class = "hubvery", "default-corridor", "hybrid_cell"
                 if (self.headers.get("Content-Type") or "").startswith("application/json"):
                     obj = json.loads(raw_body or "{}")
                     csv_text = str(obj.get("csv", ""))
                     mw = float(obj.get("max_payload_kg", 5.0))
                     mv = float(obj.get("max_volume_liters", 18.0))
-                decisions = evaluate_csv_text(csv_text, mw, mv)
-                return self._json(200, {"decisions": decisions, "count": len(decisions)})
+                    org_id = str(obj.get("org_id", "hubvery"))
+                    corridor_id = str(obj.get("corridor_id", "default-corridor"))
+                    asset_class = str(obj.get("asset_class", "hybrid_cell"))
+                decisions = evaluate_csv_text(csv_text, mw, mv, org_id, corridor_id, asset_class, RULE_VERSION)
+                return self._json(200, {"decisions": decisions, "count": len(decisions), "rule_version": RULE_VERSION})
             d = json.loads(raw_body or "{}")
             mw, mv = float(d.get("max_payload_kg", 5.0)), float(d.get("max_volume_liters", 18.0))
+            org_id = str(d.get("org_id", "hubvery")).strip() or "hubvery"
+            corridor_id = str(d.get("corridor_id", "default-corridor")).strip() or "default-corridor"
+            asset_class = str(d.get("asset_class", "hybrid_cell")).strip() or "hybrid_cell"
             if self.path == "/api/evaluate":
-                return self._json(200, evaluate_order(parse_order(d), mw, mv).to_dict())
+                base = evaluate_order(parse_order(d), mw, mv).to_dict()
+                return self._json(200, enrich_decision(base, org_id, corridor_id, asset_class, RULE_VERSION))
             if self.path == "/api/evaluate/batch":
                 orders = d.get("orders", [])
                 if not isinstance(orders, list):
                     raise ValueError("orders must be a list")
-                decisions = [evaluate_order(parse_order(o, f"ORD-{i+1}"), mw, mv).to_dict() for i, o in enumerate(orders)]
-                return self._json(200, {"decisions": decisions, "count": len(decisions)})
+                decisions = [enrich_decision(evaluate_order(parse_order(o, f"ORD-{i+1}"), mw, mv).to_dict(), org_id, corridor_id, asset_class, RULE_VERSION) for i, o in enumerate(orders)]
+                return self._json(200, {"decisions": decisions, "count": len(decisions), "rule_version": RULE_VERSION})
         except Exception as exc:
             return self._json(400, {"error": str(exc)})
         self._json(404, {"error": "not_found"})

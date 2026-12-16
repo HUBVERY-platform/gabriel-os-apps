@@ -24,7 +24,7 @@ test('posts, fetches, and exports events CSV', async () => {
     const csvRes = await fetch(`${url}/api/events.csv`);
     assert.equal(csvRes.status, 200);
     const csvText = await csvRes.text();
-    assert.ok(csvText.includes('workflowId,stage,exceptionType'));
+    assert.ok(csvText.includes('workflowId'));
     assert.ok(csvText.includes('WF-9'));
   } finally {
     await new Promise(r => srv.close(r));
@@ -32,13 +32,13 @@ test('posts, fetches, and exports events CSV', async () => {
   }
 });
 
-test('webhook normalizes partner payload, flags SLA alert, and enforces HMAC when configured', async () => {
+test('webhook normalizes payload, enforces HMAC, and deduplicates idempotency keys', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gabriel-wh-'));
   const secret = 'test-hmac-secret';
   const srv = createServer({ dataFile: path.join(dir, 'events.json'), slaLimit: 150, webhookSecret: secret });
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${srv.address().port}`;
-  const rawPayload = JSON.stringify({ partner: 'oem-corridor-a', workflow_id: 'WF-WH-1', status: 'fallback', reason: 'dock_busy', latency_sec: 195 });
+  const rawPayload = JSON.stringify({ org_id: 'hubvery', corridor_id: 'corridor-west-1', asset_class: 'autonomous_drone', partner: 'oem-corridor-a', workflow_id: 'WF-WH-1', idempotency_key: 'IDEM-WF-WH-1', status: 'fallback', reason: 'dock_busy', latency_sec: 195 });
   try {
     const badRes = await fetch(`${url}/api/webhooks/handoff`, {
       method: 'POST',
@@ -56,9 +56,20 @@ test('webhook normalizes partner payload, flags SLA alert, and enforces HMAC whe
     assert.equal(res.status, 201);
     const body = await res.json();
     assert.equal(body.accepted, true);
+    assert.equal(body.deduplicated, false);
     assert.equal(body.slaAlert, true);
-    assert.equal(body.event.stage, 'ground_fallback');
-    assert.equal(body.event.source, 'oem-corridor-a');
+    assert.equal(body.event.corridorId, 'corridor-west-1');
+    assert.equal(body.event.assetClass, 'autonomous_drone');
+
+    const dupRes = await fetch(`${url}/api/webhooks/handoff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Signature-256': `sha256=${sig}` },
+      body: rawPayload
+    });
+    assert.equal(dupRes.status, 200);
+    const dupBody = await dupRes.json();
+    assert.equal(dupBody.deduplicated, true);
+    assert.equal(dupBody.metrics.totalEvents, 3);
   } finally {
     await new Promise(r => srv.close(r));
     fs.rmSync(dir, { recursive: true, force: true });

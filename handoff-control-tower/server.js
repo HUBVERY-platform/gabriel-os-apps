@@ -6,8 +6,8 @@ const crypto = require('crypto');
 const ALLOWED_STAGES = new Set(['handoff_completed', 'exception', 'ground_fallback']);
 const SLA_MAX_LATENCY_SEC = Number(process.env.SLA_MAX_LATENCY_SEC || 180);
 const DEFAULTS = [
-  { id: 'EVT-1', workflowId: 'WF-001', stage: 'handoff_completed', exceptionType: null, latencySec: 142, source: 'manual', ts: '2026-12-16T00:00:00.000Z' },
-  { id: 'EVT-2', workflowId: 'WF-002', stage: 'ground_fallback', exceptionType: 'payload_or_site_gate', latencySec: 210, source: 'manual', ts: '2026-12-16T00:05:00.000Z' }
+  { id: 'EVT-1', workflowId: 'WF-001', orderId: null, orgId: 'hubvery', corridorId: 'default-corridor', assetClass: 'hybrid_cell', ruleVersion: 'rules-v1.0.0', idempotencyKey: null, stage: 'handoff_completed', exceptionType: null, latencySec: 142, source: 'manual', ts: '2026-12-16T00:00:00.000Z' },
+  { id: 'EVT-2', workflowId: 'WF-002', orderId: null, orgId: 'hubvery', corridorId: 'default-corridor', assetClass: 'hybrid_cell', ruleVersion: 'rules-v1.0.0', idempotencyKey: null, stage: 'ground_fallback', exceptionType: 'payload_or_site_gate', latencySec: 210, source: 'manual', ts: '2026-12-16T00:05:00.000Z' }
 ];
 
 function loadEvents(file) {
@@ -34,7 +34,7 @@ function verifyHmacSignature(rawBody, signatureHeader, secret) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function normalizeWebhookPayload(p) {
+function normalizeWebhookPayload(p, headerIdempotencyKey = '') {
   const workflowId = String(p.workflow_id || p.workflowId || '').trim();
   if (!workflowId) throw new Error('workflow_id or workflowId is required');
   const rawStatus = String(p.status || p.stage || 'handoff_completed').trim();
@@ -54,8 +54,21 @@ function normalizeWebhookPayload(p) {
   }
   const exceptionType = p.reason || p.exception_type || p.exceptionType || null;
   const source = String(p.partner || p.source || 'partner_webhook').trim() || 'partner_webhook';
+  const orgId = String(p.org_id || p.orgId || 'hubvery').trim() || 'hubvery';
+  const corridorId = String(p.corridor_id || p.corridorId || 'default-corridor').trim() || 'default-corridor';
+  const orderIdRaw = p.order_id || p.orderId || null;
+  const assetClass = String(p.asset_class || p.assetClass || 'hybrid_cell').trim() || 'hybrid_cell';
+  const ruleVersion = String(p.rule_version || p.ruleVersion || 'rules-v1.0.0').trim() || 'rules-v1.0.0';
+  const idemRaw = headerIdempotencyKey || p.idempotency_key || p.idempotencyKey || null;
+  const idempotencyKey = idemRaw ? String(idemRaw).trim() : null;
   return {
     workflowId,
+    orderId: orderIdRaw ? String(orderIdRaw).trim() : null,
+    orgId,
+    corridorId,
+    assetClass,
+    ruleVersion,
+    idempotencyKey,
     stage,
     exceptionType: exceptionType ? String(exceptionType).trim() : null,
     latencySec: Math.round(latencySec),
@@ -87,7 +100,7 @@ function csvCell(val) {
 }
 
 function renderEventsCsv(list) {
-  const cols = ['id', 'workflowId', 'stage', 'exceptionType', 'latencySec', 'source', 'ts'];
+  const cols = ['id', 'orgId', 'corridorId', 'workflowId', 'orderId', 'assetClass', 'ruleVersion', 'idempotencyKey', 'stage', 'exceptionType', 'latencySec', 'source', 'ts'];
   const lines = [cols.join(',')];
   for (const ev of list) {
     lines.push(cols.map(c => csvCell(ev[c])).join(','));
@@ -135,7 +148,21 @@ function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC, webh
           if (!ALLOWED_STAGES.has(st)) throw new Error('invalid stage');
           if (!Number.isFinite(lat) || lat <= 0 || lat > 86400) throw new Error('invalid latencySec');
           const events = loadEvents(file);
-          const entry = { id: `EVT-${events.length + 1}`, workflowId: wf, stage: st, exceptionType: p.exceptionType ? String(p.exceptionType).trim() : null, latencySec: Math.round(lat), source: p.source ? String(p.source).trim() : 'manual', ts: new Date().toISOString() };
+          const entry = {
+            id: `EVT-${events.length + 1}`,
+            workflowId: wf,
+            orderId: p.orderId ? String(p.orderId).trim() : null,
+            orgId: p.orgId ? String(p.orgId).trim() : 'hubvery',
+            corridorId: p.corridorId ? String(p.corridorId).trim() : 'default-corridor',
+            assetClass: p.assetClass ? String(p.assetClass).trim() : 'hybrid_cell',
+            ruleVersion: p.ruleVersion ? String(p.ruleVersion).trim() : 'rules-v1.0.0',
+            idempotencyKey: null,
+            stage: st,
+            exceptionType: p.exceptionType ? String(p.exceptionType).trim() : null,
+            latencySec: Math.round(lat),
+            source: p.source ? String(p.source).trim() : 'manual',
+            ts: new Date().toISOString()
+          };
           events.unshift(entry);
           saveEvents(events, file);
           res.writeHead(201, { 'Content-Type': 'application/json' });
@@ -157,14 +184,23 @@ function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC, webh
           return res.end(JSON.stringify({ accepted: false, error: 'invalid_signature' }));
         }
         try {
-          const norm = normalizeWebhookPayload(JSON.parse(body || '{}'));
+          const hdrIdem = String(req.headers['x-idempotency-key'] || '').trim();
+          const norm = normalizeWebhookPayload(JSON.parse(body || '{}'), hdrIdem);
           const events = loadEvents(file);
+          if (norm.idempotencyKey) {
+            const existing = events.find(e => e.idempotencyKey === norm.idempotencyKey);
+            if (existing) {
+              const slaAlert = existing.stage !== 'handoff_completed' || existing.latencySec > slaLimit;
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ accepted: true, deduplicated: true, slaAlert, event: existing, metrics: computeMetrics(events, slaLimit) }));
+            }
+          }
           const entry = { id: `EVT-${events.length + 1}`, ...norm, ts: new Date().toISOString() };
           events.unshift(entry);
           saveEvents(events, file);
           const slaAlert = entry.stage !== 'handoff_completed' || entry.latencySec > slaLimit;
           res.writeHead(201, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ accepted: true, slaAlert, event: entry, metrics: computeMetrics(events, slaLimit) }));
+          res.end(JSON.stringify({ accepted: true, deduplicated: false, slaAlert, event: entry, metrics: computeMetrics(events, slaLimit) }));
         } catch (e) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ accepted: false, error: e.message }));
