@@ -32,16 +32,42 @@ def evaluate_csv_text(csv_text, max_payload_kg=5.0, max_volume_liters=18.0):
         decisions.append(evaluate_order(Order(g["order_id"], g["items"], g["urgent_small_basket"]), max_payload_kg, max_volume_liters).to_dict())
     return decisions
 
-SCREENER_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>G.A.B.R.I.E.L. OS - Eligibility Screener</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font-family:ui-sans-serif,system-ui,sans-serif;padding:28px}.wrap{max-width:1040px;margin:0 auto}.mono{font-family:ui-monospace,monospace}.box{border:1.5px solid #000;background:#f7f7f7;padding:18px;margin:18px 0}label{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}textarea,input[type=file]{width:100%;border:1.5px solid #000;background:#fff;color:#000;padding:10px;font-family:ui-monospace,monospace;font-size:12.5px}textarea{min-height:140px}button{background:#000;color:#fff;border:1.5px solid #000;padding:10px 16px;font-weight:600;cursor:pointer;margin-top:10px}table{width:100%;border-collapse:collapse;border:1.5px solid #000;margin-top:16px}th,td{padding:10px;border-bottom:1px solid #ccc;text-align:left;font-size:12.5px}th{background:#000;color:#fff;font-family:ui-monospace,monospace;font-size:11px}</style></head><body><div class="wrap"><div class="mono" style="font-size:11.5px">G.A.B.R.I.E.L. OS - ELIGIBILITY SCREENER</div><h1 style="margin:6px 0">Order Lane & CSV Batch Screener</h1><div class="box"><label for="csv-file">Upload CSV File (optional)</label><input id="csv-file" type="file" accept=".csv,text/csv"><label for="csv-input" style="margin-top:12px">Order Lines CSV</label><textarea id="csv-input">order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated
+SCREENER_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>G.A.B.R.I.E.L. OS - Eligibility Screener</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font-family:ui-sans-serif,system-ui,sans-serif;padding:28px}.wrap{max-width:1040px;margin:0 auto}.mono{font-family:ui-monospace,monospace}.box{border:1.5px solid #000;background:#f7f7f7;padding:18px;margin:18px 0}label{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}textarea,input[type=file]{width:100%;border:1.5px solid #000;background:#fff;color:#000;padding:10px;font-family:ui-monospace,monospace;font-size:12.5px}textarea{min-height:140px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}button{background:#000;color:#fff;border:1.5px solid #000;padding:10px 16px;font-weight:600;cursor:pointer}button.sec{background:#fff;color:#000}table{width:100%;border-collapse:collapse;border:1.5px solid #000;margin-top:16px}th,td{padding:10px;border-bottom:1px solid #ccc;text-align:left;font-size:12.5px}th{background:#000;color:#fff;font-family:ui-monospace,monospace;font-size:11px}</style></head><body><div class="wrap"><div class="mono" style="font-size:11.5px">G.A.B.R.I.E.L. OS - ELIGIBILITY SCREENER</div><h1 style="margin:6px 0">Order Lane & CSV Batch Screener</h1><div class="box"><label for="csv-file">Upload CSV File (optional)</label><input id="csv-file" type="file" accept=".csv,text/csv"><label for="csv-input" style="margin-top:12px">Order Lines CSV</label><textarea id="csv-input">order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated
 ORD-301,true,AMB-1,ambient,1.6,3.4,true
 ORD-302,false,CLD-2,refrigerated,2.1,4.8,false
-ORD-303,true,HVY-9,ambient,6.2,5.0,true</textarea><button type="button" id="run-eval">Evaluate CSV Batch</button></div><table><thead><tr><th>Order ID</th><th>Route Lane</th><th>Autonomous</th><th>Weight (kg)</th><th>Volume (L)</th><th>Reasons</th></tr></thead><tbody id="results"></tbody></table></div><script>
+ORD-303,true,HVY-9,ambient,6.2,5.0,true</textarea><div class="actions"><button type="button" id="run-eval">Evaluate CSV Batch</button><button type="button" class="sec" id="download-csv">Download Results CSV</button></div></div><table><thead><tr><th>Order ID</th><th>Route Lane</th><th>Autonomous</th><th>Weight (kg)</th><th>Volume (L)</th><th>Reasons</th></tr></thead><tbody id="results"></tbody></table></div><script>
 const fileInput = document.getElementById('csv-file');
 const textInput = document.getElementById('csv-input');
+let latestDecisions = [];
 fileInput.addEventListener('change', async () => {
   const f = fileInput.files && fileInput.files[0];
   if (f) textInput.value = await f.text();
 });
+function csvEscape(v) {
+  const s = v == null ? '' : String(v);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+function downloadResultsCsv() {
+  const header = ['order_id','route_lane','eligible_for_autonomous','total_weight_kg','total_volume_liters','reasons'];
+  const lines = [header.join(',')];
+  for (const d of latestDecisions) {
+    lines.push([
+      csvEscape(d.order_id),
+      csvEscape(d.route_lane),
+      csvEscape(d.eligible_for_autonomous),
+      csvEscape(d.total_weight_kg),
+      csvEscape(d.total_volume_liters),
+      csvEscape((d.reasons || []).join('; '))
+    ].join(','));
+  }
+  const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'gabriel-screener-decisions.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
 async function runEval() {
   const res = await fetch('/api/evaluate/csv', {
     method: 'POST',
@@ -49,9 +75,11 @@ async function runEval() {
     body: textInput.value
   });
   const data = await res.json();
-  document.getElementById('results').innerHTML = (data.decisions || []).map(d => `<tr><td class="mono">${d.order_id}</td><td class="mono">${d.route_lane}</td><td class="mono">${d.eligible_for_autonomous}</td><td class="mono">${d.total_weight_kg}</td><td class="mono">${d.total_volume_liters}</td><td class="mono">${(d.reasons || []).join(', ')}</td></tr>`).join('');
+  latestDecisions = data.decisions || [];
+  document.getElementById('results').innerHTML = latestDecisions.map(d => `<tr><td class="mono">${d.order_id}</td><td class="mono">${d.route_lane}</td><td class="mono">${d.eligible_for_autonomous}</td><td class="mono">${d.total_weight_kg}</td><td class="mono">${d.total_volume_liters}</td><td class="mono">${(d.reasons || []).join(', ')}</td></tr>`).join('');
 }
 document.getElementById('run-eval').addEventListener('click', runEval);
+document.getElementById('download-csv').addEventListener('click', downloadResultsCsv);
 runEval();
 </script></body></html>"""
 
