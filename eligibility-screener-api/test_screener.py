@@ -17,6 +17,14 @@ class TestScreener(unittest.TestCase):
         req = Request(f"http://127.0.0.1:{self.port}/api/evaluate/batch", data=json.dumps({"orders":[{"order_id":"O1","items":[{"sku":"S1","category":"ambient","weight_kg":1,"volume_liters":2}]}]}).encode(), headers={"Content-Type":"application/json"}, method="POST")
         with urlopen(req) as resp:
             self.assertEqual(resp.status, 200)
+    def test_csv_endpoint(self):
+        csv_payload = "order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated\nCSV-1,true,SKU-1,ambient,1.5,3.0,true\n"
+        req = Request(f"http://127.0.0.1:{self.port}/api/evaluate/csv", data=csv_payload.encode(), headers={"Content-Type":"text/csv"}, method="POST")
+        with urlopen(req) as resp:
+            self.assertEqual(resp.status, 200)
+            body = json.loads(resp.read().decode())
+            self.assertEqual(body["count"], 1)
+            self.assertEqual(body["decisions"][0]["route_lane"], "autonomous_candidate")
 
 if __name__ == "__main__":
     unittest.main()
