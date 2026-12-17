@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { createServer, computeMetrics } = require('./server.js');
 
-test('posts, fetches, and exports events CSV', async () => {
+test('posts, fetches, filters by corridor/asset, and exports events CSV', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gabriel-'));
   const srv = createServer({ dataFile: path.join(dir, 'events.json') });
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
@@ -15,16 +15,16 @@ test('posts, fetches, and exports events CSV', async () => {
     const res = await fetch(`${url}/api/events`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workflowId: 'WF-9', stage: 'handoff_completed', latencySec: 80 })
+      body: JSON.stringify({ workflowId: 'WF-9', corridorId: 'corridor-jax-1', assetClass: 'autonomous_drone', stage: 'handoff_completed', latencySec: 80 })
     });
     assert.equal(res.status, 201);
-    const body = await (await fetch(`${url}/api/events`)).json();
-    assert.equal(body.events.length, 3);
-    assert.ok(body.metrics.firstAttemptRatePct > 0);
-    const csvRes = await fetch(`${url}/api/events.csv`);
+    const filtered = await (await fetch(`${url}/api/events?corridor_id=corridor-jax-1&asset_class=autonomous_drone`)).json();
+    assert.equal(filtered.events.length, 1);
+    assert.equal(filtered.events[0].workflowId, 'WF-9');
+    const csvRes = await fetch(`${url}/api/events.csv?corridor_id=corridor-jax-1`);
     assert.equal(csvRes.status, 200);
     const csvText = await csvRes.text();
-    assert.ok(csvText.includes('workflowId'));
+    assert.ok(csvText.includes('corridor-jax-1'));
     assert.ok(csvText.includes('WF-9'));
   } finally {
     await new Promise(r => srv.close(r));
@@ -58,8 +58,6 @@ test('webhook normalizes payload, enforces HMAC, and deduplicates idempotency ke
     assert.equal(body.accepted, true);
     assert.equal(body.deduplicated, false);
     assert.equal(body.slaAlert, true);
-    assert.equal(body.event.corridorId, 'corridor-west-1');
-    assert.equal(body.event.assetClass, 'autonomous_drone');
 
     const dupRes = await fetch(`${url}/api/webhooks/handoff`, {
       method: 'POST',

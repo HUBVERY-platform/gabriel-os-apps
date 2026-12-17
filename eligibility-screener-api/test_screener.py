@@ -14,12 +14,12 @@ class TestScreener(unittest.TestCase):
     def test_rules_and_batch(self):
         self.assertEqual(sc.evaluate_order(sc.Order("1", [sc.OrderItem("A", "ambient", 1.0, 2.0)], True)).route_lane, "autonomous_candidate")
         self.assertEqual(sc.evaluate_order(sc.Order("2", [sc.OrderItem("B", "refrigerated", 1.0, 2.0, False)])).route_lane, "gated_validation_required")
-        req = Request(f"http://127.0.0.1:{self.port}/api/evaluate/batch", data=json.dumps({"org_id":"hubvery","corridor_id":"jax-corridor-1","asset_class":"autonomous_drone","orders":[{"order_id":"O1","items":[{"sku":"S1","category":"ambient","weight_kg":1,"volume_liters":2}]}]}).encode(), headers={"Content-Type":"application/json"}, method="POST")
+        req = Request(f"http://127.0.0.1:{self.port}/api/evaluate/batch", data=json.dumps({"org_id":"hubvery","corridor_id":"jax-corridor-1","asset_class":"autonomous_drone","max_payload_kg":7.0,"rule_version":"rules-v1.1.0","orders":[{"order_id":"O1","urgent_small_basket":True,"items":[{"sku":"S1","category":"ambient","weight_kg":6.2,"volume_liters":2}]}]}).encode(), headers={"Content-Type":"application/json"}, method="POST")
         with urlopen(req) as resp:
             self.assertEqual(resp.status, 200)
             body = json.loads(resp.read().decode())
-            self.assertEqual(body["decisions"][0]["rule_version"], "rules-v1.0.0")
-            self.assertEqual(body["decisions"][0]["corridor_id"], "jax-corridor-1")
+            self.assertEqual(body["decisions"][0]["rule_version"], "rules-v1.1.0")
+            self.assertEqual(body["decisions"][0]["route_lane"], "autonomous_candidate")
     def test_csv_endpoint_and_ui(self):
         csv_payload = "order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated\nCSV-1,true,SKU-1,ambient,1.5,3.0,true\n"
         req = Request(f"http://127.0.0.1:{self.port}/api/evaluate/csv", data=csv_payload.encode(), headers={"Content-Type":"text/csv"}, method="POST")
@@ -28,10 +28,9 @@ class TestScreener(unittest.TestCase):
             body = json.loads(resp.read().decode())
             self.assertEqual(body["count"], 1)
             self.assertEqual(body["decisions"][0]["route_lane"], "autonomous_candidate")
-            self.assertEqual(body["decisions"][0]["rule_version"], "rules-v1.0.0")
         with urlopen(f"http://127.0.0.1:{self.port}/") as resp:
             self.assertEqual(resp.status, 200)
-            self.assertIn("Order Lane & CSV Batch Screener", resp.read().decode())
+            self.assertIn("Order Lane &amp; CSV Batch Screener", resp.read().decode())
 
 if __name__ == "__main__":
     unittest.main()

@@ -76,6 +76,18 @@ function normalizeWebhookPayload(p, headerIdempotencyKey = '') {
   };
 }
 
+function filterEvents(list, searchParams) {
+  const st = (searchParams.get('stage') || '').trim();
+  const corridor = (searchParams.get('corridor_id') || searchParams.get('corridorId') || '').trim();
+  const asset = (searchParams.get('asset_class') || searchParams.get('assetClass') || '').trim();
+  return list.filter(e => {
+    if (st && ALLOWED_STAGES.has(st) && e.stage !== st) return false;
+    if (corridor && corridor !== 'all' && e.corridorId !== corridor) return false;
+    if (asset && asset !== 'all' && e.assetClass !== asset) return false;
+    return true;
+  });
+}
+
 function computeMetrics(list, slaLimit = SLA_MAX_LATENCY_SEC) {
   const total = list.length;
   const completed = list.filter(e => e.stage === 'handoff_completed').length;
@@ -119,15 +131,13 @@ function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC, webh
     }
     if (req.method === 'GET' && url.pathname === '/api/events') {
       const all = loadEvents(file);
-      const st = url.searchParams.get('stage');
-      const events = st && ALLOWED_STAGES.has(st) ? all.filter(e => e.stage === st) : all;
+      const events = filterEvents(all, url.searchParams);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ events, metrics: computeMetrics(all, slaLimit) }));
     }
     if (req.method === 'GET' && url.pathname === '/api/events.csv') {
       const all = loadEvents(file);
-      const st = url.searchParams.get('stage');
-      const events = st && ALLOWED_STAGES.has(st) ? all.filter(e => e.stage === st) : all;
+      const events = filterEvents(all, url.searchParams);
       const csvBody = renderEventsCsv(events);
       res.writeHead(200, {
         'Content-Type': 'text/csv; charset=utf-8',
@@ -222,4 +232,4 @@ if (require.main === module) {
   createServer().listen(port, () => console.log(`Control Tower on http://localhost:${port}`));
 }
 
-module.exports = { createServer, computeMetrics, normalizeWebhookPayload, verifyHmacSignature, renderEventsCsv };
+module.exports = { createServer, computeMetrics, normalizeWebhookPayload, verifyHmacSignature, renderEventsCsv, filterEvents };
