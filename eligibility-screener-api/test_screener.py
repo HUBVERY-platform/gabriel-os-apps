@@ -23,7 +23,18 @@ class TestScreener(unittest.TestCase):
             body = json.loads(resp.read().decode())
             self.assertEqual(body["decisions"][0]["rule_version"], "rules-v1.1.0")
             self.assertEqual(body["decisions"][0]["route_lane"], "autonomous_candidate")
-    def test_csv_endpoint_and_ui(self):
+    def test_corridor_profiles_csv_and_ui(self):
+        req_jax2 = Request(f"http://127.0.0.1:{self.port}/api/evaluate", data=json.dumps({"order_id":"P1","corridor_id":"corridor-jax-2","urgent_small_basket":True,"items":[{"sku":"S1","category":"ambient","weight_kg":4.8,"volume_liters":3.0,"temp_validated":True}]}).encode(), headers={"Content-Type":"application/json"}, method="POST")
+        with urlopen(req_jax2) as resp:
+            d = json.loads(resp.read().decode())
+            self.assertEqual(d["max_payload_kg"], 4.5)
+            self.assertEqual(d["route_lane"], "ground_fallback")
+        req_sav1 = Request(f"http://127.0.0.1:{self.port}/api/evaluate", data=json.dumps({"order_id":"P2","corridor_id":"corridor-sav-1","urgent_small_basket":False,"items":[{"sku":"S2","category":"ambient","weight_kg":7.5,"volume_liters":10.0,"temp_validated":True}]}).encode(), headers={"Content-Type":"application/json"}, method="POST")
+        with urlopen(req_sav1) as resp:
+            d = json.loads(resp.read().decode())
+            self.assertEqual(d["max_payload_kg"], 8.0)
+            self.assertEqual(d["asset_class"], "hybrid_cell")
+            self.assertEqual(d["route_lane"], "autonomous_candidate")
         csv_payload = "order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated,hazmat_approved\nCSV-1,true,SKU-1,ambient,1.5,3.0,true,false\nCSV-2,true,SKU-2,hazmat,1.0,1.5,true,false\n"
         req = Request(f"http://127.0.0.1:{self.port}/api/evaluate/csv", data=csv_payload.encode(), headers={"Content-Type":"text/csv"}, method="POST")
         with urlopen(req) as resp:
@@ -34,7 +45,7 @@ class TestScreener(unittest.TestCase):
             self.assertEqual(body["decisions"][1]["route_lane"], "ground_fallback")
         with urlopen(f"http://127.0.0.1:{self.port}/") as resp:
             self.assertEqual(resp.status, 200)
-            self.assertIn("Order Lane & CSV Batch Screener", resp.read().decode())
+            self.assertIn("Order Lane &amp; CSV Batch Screener", resp.read().decode())
 
 if __name__ == "__main__":
     unittest.main()
