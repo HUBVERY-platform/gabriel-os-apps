@@ -5,15 +5,17 @@ ROOT_DIR="${1:-$HOME/gabriel-os-apps}"
 CURL_BIN="/usr/bin/curl"
 WC_BIN="/usr/bin/wc"
 TR_BIN="/usr/bin/tr"
-SED_BIN="/usr/bin/sed"
 
 extract_num() {
   local json="$1"
   local key="$2"
   local fallback="${3:-0}"
-  local val
-  val=$(printf '%s' "$json" | "$SED_BIN" -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\([0-9.][0-9.]*\).*/\1/p" | head -n 1)
-  printf '%s' "${val:-$fallback}"
+  local pattern="\"${key}\"[[:space:]]*:[[:space:]]*([0-9]+(\\.[0-9]+)?)"
+  if [[ "$json" =~ $pattern ]]; then
+    printf '%s' "${match[1]}"
+  else
+    printf '%s' "$fallback"
+  fi
 }
 
 echo "=== G.A.B.R.I.E.L. OS Launchd Agents ==="
