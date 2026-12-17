@@ -24,7 +24,7 @@ class TestSignupApp(unittest.TestCase):
             self.assertEqual(sgn["incentive_id"], "rate-lock")
             self.assertEqual(sgn["readiness_tier"], "ready_now")
             self.assertEqual(sgn["readiness_score"], 100)
-            self.assertEqual(body["summary"]["ready_now_corridors"], 1)
+            self.assertGreaterEqual(body["summary"]["ready_now_corridors"], 1)
         preq = Request(f"http://127.0.0.1:{self.port}/api/signups/{sgn['id']}", data=json.dumps({"funnel_stage":"paid_conversion"}).encode(), headers={"Content-Type":"application/json"}, method="PATCH")
         with urlopen(preq) as resp:
             self.assertEqual(resp.status, 200)

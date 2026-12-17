@@ -1,0 +1,30 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+
+ROOT_DIR="${1:-$HOME/gabriel-os-apps}"
+
+echo "=== G.A.B.R.I.E.L. OS Launchd Agents ==="
+launchctl list | grep hubvery.gabriel || echo "No hubvery.gabriel agents loaded"
+
+echo ""
+echo "=== Service Health & Counts ==="
+for pair in "signup:8001:/api/health" "controltower:8080:/api/health" "screener:8002:/api/health"; do
+  name="${pair%%:*}"
+  rest="${pair#*:}"
+  port="${rest%%:*}"
+  path="${rest#*:}"
+  health=$(curl -s --max-time 2 "http://localhost:${port}${path}" || echo '{"status":"unreachable"}')
+  echo "  [$name :$port] $health"
+done
+
+signup_count=$(curl -s --max-time 2 "http://localhost:8001/api/signups" | python3 -c 'import sys,json; d=json.load(sys.stdin); s=d.get("summary",{}); print(f"signups={s.get(\"total_signups\",0)} ready_now={s.get(\"ready_now_corridors\",0)} leak_usd={s.get(\"annual_leakage_pipeline_usd\",0)}")' 2>/dev/null || echo "n/a")
+events_count=$(curl -s --max-time 2 "http://localhost:8080/api/events" | python3 -c 'import sys,json; d=json.load(sys.stdin); m=d.get("metrics",{}); print(f"events={m.get(\"totalEvents\",0)} first_attempt_pct={m.get(\"firstAttemptRatePct\",0)} breaches={m.get(\"slaBreaches\",0)}")' 2>/dev/null || echo "n/a")
+echo "  [pipeline 8001] $signup_count"
+echo "  [telemetry 8080] $events_count"
+
+echo ""
+echo "=== Log Line Counts ==="
+for f in "$ROOT_DIR"/logs/*.log "$ROOT_DIR"/logs/*.err(N); do
+  [[ -f "$f" ]] || continue
+  printf "  %-6s %s\n" "$(wc -l < "$f" | tr -d ' ')" "$f"
+done

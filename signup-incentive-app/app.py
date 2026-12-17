@@ -39,7 +39,8 @@ def compute_readiness(weekly, rate, has_partner, ready_pilot, commit_milestone):
         tier = "baseline_only"
     return score, tier
 
-def load_signups(path=DATA_FILE):
+def load_signups(path=None):
+    path = DATA_FILE if path is None else path
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     if not os.path.exists(path):
         score, tier = compute_readiness(2800, 11.0, True, True, False)
@@ -49,7 +50,8 @@ def load_signups(path=DATA_FILE):
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
-def save_signups(records, path=DATA_FILE):
+def save_signups(records, path=None):
+    path = DATA_FILE if path is None else path
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".signups-", suffix=".tmp", dir=parent)

@@ -7,9 +7,26 @@ DEFAULT_RULE_VERSION = os.environ.get("RULE_VERSION", "rules-v1.0.0")
 DEFAULT_MAX_PAYLOAD_KG = float(os.environ.get("MAX_PAYLOAD_KG", "5.0"))
 DEFAULT_MAX_VOLUME_LITERS = float(os.environ.get("MAX_VOLUME_LITERS", "18.0"))
 
+def _flag(val, default=False):
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ("1", "true", "yes")
+
 def parse_order(d, default_id="ORD-UNKNOWN"):
-    items = [OrderItem(str(i.get("sku", "")), str(i.get("category", "ambient")), float(i.get("weight_kg", 0.0)), float(i.get("volume_liters", 0.0)), bool(i.get("temp_validated", False))) for i in d.get("items", [])]
-    return Order(str(d.get("order_id", default_id)), items, bool(d.get("urgent_small_basket", False)))
+    items = [
+        OrderItem(
+            str(i.get("sku", "")),
+            str(i.get("category", "ambient")),
+            float(i.get("weight_kg", 0.0) or 0.0),
+            float(i.get("volume_liters", 0.0) or 0.0),
+            _flag(i.get("temp_validated", False)),
+            _flag(i.get("hazmat_approved", False)),
+        )
+        for i in d.get("items", [])
+    ]
+    return Order(str(d.get("order_id", default_id)), items, _flag(d.get("urgent_small_basket", False)))
 
 def enrich_decision(decision_dict, org_id="hubvery", corridor_id="default-corridor", asset_class="hybrid_cell", rule_version=DEFAULT_RULE_VERSION):
     out = dict(decision_dict)
@@ -26,7 +43,7 @@ def evaluate_csv_text(csv_text, max_payload_kg=DEFAULT_MAX_PAYLOAD_KG, max_volum
     for idx, row in enumerate(reader, start=1):
         oid = str(row.get("order_id") or f"ORD-CSV-{idx}").strip()
         if oid not in grouped:
-            urgent_raw = str(row.get("urgent_small_basket", "false")).strip().lower() in ("1", "true", "yes")
+            urgent_raw = _flag(row.get("urgent_small_basket", False))
             grouped[oid] = {
                 "order_id": oid,
                 "urgent_small_basket": urgent_raw,
@@ -36,13 +53,13 @@ def evaluate_csv_text(csv_text, max_payload_kg=DEFAULT_MAX_PAYLOAD_KG, max_volum
                 "items": [],
             }
             order_seq.append(oid)
-        temp_raw = str(row.get("temp_validated", "false")).strip().lower() in ("1", "true", "yes")
         grouped[oid]["items"].append(OrderItem(
             str(row.get("sku", f"SKU-{idx}")).strip(),
             str(row.get("category", "ambient")).strip(),
             float(row.get("weight_kg", 0.0) or 0.0),
             float(row.get("volume_liters", 0.0) or 0.0),
-            temp_raw,
+            _flag(row.get("temp_validated", False)),
+            _flag(row.get("hazmat_approved", False)),
         ))
     decisions = []
     for oid in order_seq:
@@ -51,10 +68,10 @@ def evaluate_csv_text(csv_text, max_payload_kg=DEFAULT_MAX_PAYLOAD_KG, max_volum
         decisions.append(enrich_decision(base, g["org_id"], g["corridor_id"], g["asset_class"], rule_version))
     return decisions
 
-SCREENER_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>G.A.B.R.I.E.L. OS - Eligibility Screener</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font-family:ui-sans-serif,system-ui,sans-serif;padding:28px}.wrap{max-width:1040px;margin:0 auto}.mono{font-family:ui-monospace,monospace}.box{border:1.5px solid #000;background:#f7f7f7;padding:18px;margin:18px 0}.thresholds{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:12px}label{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}textarea,input[type=file],input[type=number],input[type=text]{width:100%;border:1.5px solid #000;background:#fff;color:#000;padding:10px;font-family:ui-monospace,monospace;font-size:12.5px}textarea{min-height:140px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}button{background:#000;color:#fff;border:1.5px solid #000;padding:10px 16px;font-weight:600;cursor:pointer}button.sec{background:#fff;color:#000}table{width:100%;border-collapse:collapse;border:1.5px solid #000;margin-top:16px}th,td{padding:10px;border-bottom:1px solid #ccc;text-align:left;font-size:12.5px}th{background:#000;color:#fff;font-family:ui-monospace,monospace;font-size:11px}</style></head><body><div class="wrap"><div class="mono" style="font-size:11.5px">G.A.B.R.I.E.L. OS - ELIGIBILITY SCREENER</div><h1 style="margin:6px 0">Order Lane &amp; CSV Batch Screener</h1><div class="box"><div class="thresholds"><div><label for="max-kg">Max Payload (kg)</label><input id="max-kg" type="number" step="0.5" min="0.5" value="5.0"></div><div><label for="max-vol">Max Volume (L)</label><input id="max-vol" type="number" step="0.5" min="1.0" value="18.0"></div><div><label for="rule-ver">Rule Version Tag</label><input id="rule-ver" type="text" value="rules-v1.0.0"></div></div><label for="csv-file">Upload CSV File (optional)</label><input id="csv-file" type="file" accept=".csv,text/csv"><label for="csv-input" style="margin-top:12px">Order Lines CSV</label><textarea id="csv-input">order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated
-ORD-301,true,AMB-1,ambient,1.6,3.4,true
-ORD-302,false,CLD-2,refrigerated,2.1,4.8,false
-ORD-303,true,HVY-9,ambient,6.2,5.0,true</textarea><div class="actions"><button type="button" id="run-eval">Evaluate CSV Batch</button><button type="button" class="sec" id="download-csv">Download Results CSV</button></div></div><table><thead><tr><th>Order ID</th><th>Route Lane</th><th>Corridor / Rule</th><th>Autonomous</th><th>Weight (kg)</th><th>Volume (L)</th><th>Reasons</th></tr></thead><tbody id="results"></tbody></table></div><script>
+SCREENER_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>G.A.B.R.I.E.L. OS - Eligibility Screener</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font-family:ui-sans-serif,system-ui,sans-serif;padding:28px}.wrap{max-width:1040px;margin:0 auto}.mono{font-family:ui-monospace,monospace}.box{border:1.5px solid #000;background:#f7f7f7;padding:18px;margin:18px 0}.thresholds{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:12px}label{display:block;font-size:12.5px;font-weight:600;margin-bottom:6px}textarea,input[type=file],input[type=number],input[type=text]{width:100%;border:1.5px solid #000;background:#fff;color:#000;padding:10px;font-family:ui-monospace,monospace;font-size:12.5px}textarea{min-height:140px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}button{background:#000;color:#fff;border:1.5px solid #000;padding:10px 16px;font-weight:600;cursor:pointer}button.sec{background:#fff;color:#000}table{width:100%;border-collapse:collapse;border:1.5px solid #000;margin-top:16px}th,td{padding:10px;border-bottom:1px solid #ccc;text-align:left;font-size:12.5px}th{background:#000;color:#fff;font-family:ui-monospace,monospace;font-size:11px}</style></head><body><div class="wrap"><div class="mono" style="font-size:11.5px">G.A.B.R.I.E.L. OS - ELIGIBILITY SCREENER</div><h1 style="margin:6px 0">Order Lane & CSV Batch Screener</h1><div class="box"><div class="thresholds"><div><label for="max-kg">Max Payload (kg)</label><input id="max-kg" type="number" step="0.5" min="0.5" value="5.0"></div><div><label for="max-vol">Max Volume (L)</label><input id="max-vol" type="number" step="0.5" min="1.0" value="18.0"></div><div><label for="rule-ver">Rule Version Tag</label><input id="rule-ver" type="text" value="rules-v1.0.0"></div></div><label for="csv-file">Upload CSV File (optional)</label><input id="csv-file" type="file" accept=".csv,text/csv"><label for="csv-input" style="margin-top:12px">Order Lines CSV</label><textarea id="csv-input">order_id,urgent_small_basket,sku,category,weight_kg,volume_liters,temp_validated,hazmat_approved
+ORD-301,true,AMB-1,ambient,1.6,3.4,true,false
+ORD-302,false,CLD-2,refrigerated,2.1,4.8,false,false
+ORD-303,true,HAZ-9,hazmat,1.2,2.0,true,false</textarea><div class="actions"><button type="button" id="run-eval">Evaluate CSV Batch</button><button type="button" class="sec" id="download-csv">Download Results CSV</button></div></div><table><thead><tr><th>Order ID</th><th>Route Lane</th><th>Corridor / Rule</th><th>Autonomous</th><th>Weight (kg)</th><th>Volume (L)</th><th>Reasons</th></tr></thead><tbody id="results"></tbody></table></div><script>
 const fileInput = document.getElementById('csv-file');
 const textInput = document.getElementById('csv-input');
 let latestDecisions = [];
