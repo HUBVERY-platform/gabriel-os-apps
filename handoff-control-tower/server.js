@@ -5,6 +5,7 @@ const crypto = require('crypto');
 
 const ALLOWED_STAGES = new Set(['handoff_completed', 'exception', 'ground_fallback']);
 const SLA_MAX_LATENCY_SEC = Number(process.env.SLA_MAX_LATENCY_SEC || 180);
+const WEBHOOK_MAX_SKEW_SEC = Number(process.env.WEBHOOK_MAX_SKEW_SEC || 300);
 const DEFAULTS = [
   { id: 'EVT-1', workflowId: 'WF-001', orderId: null, orgId: 'hubvery', corridorId: 'default-corridor', assetClass: 'hybrid_cell', ruleVersion: 'rules-v1.0.0', idempotencyKey: null, stage: 'handoff_completed', exceptionType: null, latencySec: 142, source: 'manual', ts: '2026-12-16T00:00:00.000Z' },
   { id: 'EVT-2', workflowId: 'WF-002', orderId: null, orgId: 'hubvery', corridorId: 'default-corridor', assetClass: 'hybrid_cell', ruleVersion: 'rules-v1.0.0', idempotencyKey: null, stage: 'ground_fallback', exceptionType: 'payload_or_site_gate', latencySec: 210, source: 'manual', ts: '2026-12-16T00:05:00.000Z' }
@@ -32,6 +33,36 @@ function verifyHmacSignature(rawBody, signatureHeader, secret) {
   const a = Buffer.from(cleaned.toLowerCase(), 'hex');
   const b = Buffer.from(expected, 'hex');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function parseTimestampMs(raw) {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw <= 1e11 ? raw * 1000 : raw;
+  }
+  const str = String(raw).trim();
+  if (/^[0-9]+(\.[0-9]+)?$/.test(str)) {
+    const num = Number(str);
+    return num <= 1e11 ? num * 1000 : num;
+  }
+  const parsed = Date.parse(str);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function validateWebhookTimestamp(payload, headerTimestamp, maxSkewSec = WEBHOOK_MAX_SKEW_SEC, nowMs = Date.now()) {
+  const candidate = headerTimestamp || (payload && (payload.timestamp ?? payload.ts));
+  if (candidate == null || candidate === '') {
+    return { ok: true, timestampMs: nowMs };
+  }
+  const tsMs = parseTimestampMs(candidate);
+  if (tsMs === null) {
+    return { ok: false, error: 'invalid_timestamp' };
+  }
+  const skewSec = Math.abs(nowMs - tsMs) / 1000;
+  if (skewSec > maxSkewSec) {
+    return { ok: false, error: 'stale_or_future_timestamp', skewSec: Math.round(skewSec) };
+  }
+  return { ok: true, timestampMs: tsMs };
 }
 
 function normalizeWebhookPayload(p, headerIdempotencyKey = '') {
@@ -120,14 +151,14 @@ function renderEventsCsv(list) {
   return `${lines.join('\n')}\n`;
 }
 
-function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC, webhookSecret = process.env.WEBHOOK_HMAC_SECRET || '' } = {}) {
+function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC, webhookSecret = process.env.WEBHOOK_HMAC_SECRET || '', maxSkewSec = WEBHOOK_MAX_SKEW_SEC } = {}) {
   const file = dataFile || process.env.DATA_FILE || path.join(__dirname, 'events.json');
   const html = htmlFile || path.join(__dirname, 'index.html');
   return http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/api/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ status: 'ok', slaMaxLatencySec: slaLimit, hmacEnabled: Boolean(webhookSecret) }));
+      return res.end(JSON.stringify({ status: 'ok', slaMaxLatencySec: slaLimit, webhookMaxSkewSec: maxSkewSec, hmacEnabled: Boolean(webhookSecret) }));
     }
     if (req.method === 'GET' && url.pathname === '/api/events') {
       const all = loadEvents(file);
@@ -193,9 +224,22 @@ function createServer({ dataFile, htmlFile, slaLimit = SLA_MAX_LATENCY_SEC, webh
           res.writeHead(401, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ accepted: false, error: 'invalid_signature' }));
         }
+        let parsedPayload;
+        try {
+          parsedPayload = JSON.parse(body || '{}');
+        } catch (e) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ accepted: false, error: e.message }));
+        }
+        const hdrTs = String(req.headers['x-timestamp'] || '').trim();
+        const tsCheck = validateWebhookTimestamp(parsedPayload, hdrTs, maxSkewSec);
+        if (!tsCheck.ok) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ accepted: false, error: tsCheck.error, skewSec: tsCheck.skewSec }));
+        }
         try {
           const hdrIdem = String(req.headers['x-idempotency-key'] || '').trim();
-          const norm = normalizeWebhookPayload(JSON.parse(body || '{}'), hdrIdem);
+          const norm = normalizeWebhookPayload(parsedPayload, hdrIdem);
           const events = loadEvents(file);
           if (norm.idempotencyKey) {
             const existing = events.find(e => e.idempotencyKey === norm.idempotencyKey);
@@ -232,4 +276,4 @@ if (require.main === module) {
   createServer().listen(port, () => console.log(`Control Tower on http://localhost:${port}`));
 }
 
-module.exports = { createServer, computeMetrics, normalizeWebhookPayload, verifyHmacSignature, renderEventsCsv, filterEvents };
+module.exports = { createServer, computeMetrics, normalizeWebhookPayload, verifyHmacSignature, validateWebhookTimestamp, renderEventsCsv, filterEvents };
