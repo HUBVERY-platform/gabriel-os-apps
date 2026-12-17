@@ -1,5 +1,6 @@
 #!/usr/bin/env zsh
 set -euo pipefail
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
 ROOT_DIR="${1:-$HOME/gabriel-os-apps}"
 
