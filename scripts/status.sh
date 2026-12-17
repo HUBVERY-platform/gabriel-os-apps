@@ -1,25 +1,20 @@
 #!/usr/bin/env zsh
 set -euo pipefail
-export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
 ROOT_DIR="${1:-$HOME/gabriel-os-apps}"
 CURL_BIN="/usr/bin/curl"
 WC_BIN="/usr/bin/wc"
 TR_BIN="/usr/bin/tr"
+SED_BIN="/usr/bin/sed"
 
-PY_BIN=""
-for candidate in \
-  "$(command -v python3 2>/dev/null || true)" \
-  "$HOME/miniconda3/bin/python3" \
-  "$HOME/anaconda3/bin/python3" \
-  "/opt/homebrew/bin/python3" \
-  "/usr/local/bin/python3" \
-  "/usr/bin/python3"; do
-  if [[ -n "$candidate" && -x "$candidate" ]]; then
-    PY_BIN="$candidate"
-    break
-  fi
-done
+extract_num() {
+  local json="$1"
+  local key="$2"
+  local fallback="${3:-0}"
+  local val
+  val=$(printf '%s' "$json" | "$SED_BIN" -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\([0-9.][0-9.]*\).*/\1/p" | head -n 1)
+  printf '%s' "${val:-$fallback}"
+}
 
 echo "=== G.A.B.R.I.E.L. OS Launchd Agents ==="
 launchctl list | grep hubvery.gabriel || echo "No hubvery.gabriel agents loaded"
@@ -35,12 +30,24 @@ for pair in "signup:8001:/api/health" "controltower:8080:/api/health" "screener:
   echo "  [$name :$port] $health"
 done
 
-if [[ -n "$PY_BIN" ]]; then
-  signup_count=$("$CURL_BIN" -s --max-time 2 "http://localhost:8001/api/signups" | "$PY_BIN" -c 'import sys,json; d=json.load(sys.stdin); s=d.get("summary",{}); print(f"signups={s.get(\"total_signups\",0)} ready_now={s.get(\"ready_now_corridors\",0)} leak_usd={s.get(\"annual_leakage_pipeline_usd\",0)}")' 2>/dev/null || echo "n/a")
-  events_count=$("$CURL_BIN" -s --max-time 2 "http://localhost:8080/api/events" | "$PY_BIN" -c 'import sys,json; d=json.load(sys.stdin); m=d.get("metrics",{}); print(f"events={m.get(\"totalEvents\",0)} first_attempt_pct={m.get(\"firstAttemptRatePct\",0)} breaches={m.get(\"slaBreaches\",0)}")' 2>/dev/null || echo "n/a")
+signups_json=$("$CURL_BIN" -s --max-time 2 "http://localhost:8001/api/signups" || echo "")
+if [[ -n "$signups_json" ]]; then
+  s_total=$(extract_num "$signups_json" "total_signups" "0")
+  s_ready=$(extract_num "$signups_json" "ready_now_corridors" "0")
+  s_leak=$(extract_num "$signups_json" "annual_leakage_pipeline_usd" "0")
+  signup_count="signups=${s_total} ready_now=${s_ready} leak_usd=${s_leak}"
 else
-  signup_count="python3_not_found"
-  events_count="python3_not_found"
+  signup_count="n/a"
+fi
+
+events_json=$("$CURL_BIN" -s --max-time 2 "http://localhost:8080/api/events" || echo "")
+if [[ -n "$events_json" ]]; then
+  e_total=$(extract_num "$events_json" "totalEvents" "0")
+  e_rate=$(extract_num "$events_json" "firstAttemptRatePct" "0")
+  e_breach=$(extract_num "$events_json" "slaBreaches" "0")
+  events_count="events=${e_total} first_attempt_pct=${e_rate} breaches=${e_breach}"
+else
+  events_count="n/a"
 fi
 
 echo "  [pipeline 8001] $signup_count"
